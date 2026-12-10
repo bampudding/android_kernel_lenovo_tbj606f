@@ -34,6 +34,21 @@ if [ -n "$CONFIG_FRAGMENT" ]; then
 		olddefconfig
 fi
 
+VARIANT=${VARIANT:-ksunext}
+if [ "$VARIANT" = ksunext ]; then
+	"$KERNEL_SRC/scripts/kconfig/merge_config.sh" -m -O "$KERNEL_OUT" \
+		"$KERNEL_OUT/.config" "$SELF/tools/tbj606f/configs/ksunext.config"
+	PATH="$CLANG_DIR:$CROSS_DIR:$PATH" \
+	make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm64 \
+		CC="$CLANG_DIR/clang" \
+		CROSS_COMPILE=aarch64-linux-android- \
+		CLANG_TRIPLE=aarch64-linux-gnu- \
+		olddefconfig
+elif [ "$VARIANT" != vanilla ]; then
+	echo "unknown VARIANT: $VARIANT (want ksunext|vanilla)" >&2
+	exit 1
+fi
+
 PATH="$CLANG_DIR:$CROSS_DIR:$PATH" \
 make -C "$KERNEL_SRC" O="$KERNEL_OUT" ARCH=arm64 \
 	CC="$CLANG_DIR/clang" \
