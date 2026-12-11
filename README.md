@@ -38,22 +38,19 @@ reproduction helpers on branch `opensource/tbj606f-a16-zui14`.
 
 ## Download / installation
 
-**[Download public v5 flash kit ZIP](https://github.com/bampudding/android_kernel_lenovo_tbj606f/releases/tag/tbj606f-a16-zui14-public-v5)**.
+**[Download the v4.19.325-ksunext1 release](https://github.com/bampudding/android_kernel_lenovo_tbj606f/releases/tag/v4.19.325-ksunext1)**.
+It contains the validated KernelSU-Next boot image, the ZUI14 Android 16
+EROFS vendor image and their SHA-256 manifest.
 
 > The `android17` branch carries the in-progress Android 17 (SDK 37) GSI
 > bring-up. It is experimental and not yet boot-verified; the default
 > `main` branch above is the supported Android 16 baseline.
-Download the single `tbj606f-a16-zui14-public-v5-flash-kit.zip`, extract it,
-read `README-START-HERE.md`, and run `python3 verify-package.py`. This includes
-the validated kernel, compatibility module, installer, boot/vendor construction
-helpers, build ABI files and SHA256 manifest without requiring Git or a
-second kernel download.
 
 The ZIP does not redistribute Lenovo/Qualcomm proprietary boot/vendor images
 or the Android GSI. For a first installation, provide your legally obtained
 **ZUI12 12.0.519 stock boot.img** (SHA256
 `d4e86ef850d4109a8b2b7a87bec82dd2c60cc68a6f0e3709e7bec0f74ff982d8`)
-and choose `--zui12-stock-boot`. Public v5 reconstructs the ZUI12 DTB and
+and choose `--zui12-stock-boot`. The validated build reconstructs the ZUI12 DTB and
 EROFS-modified ramdisk into the exact previously tested boot image SHA256
 `93f9e9518fc9a20691ab0b3579b0c628e23522674e827fc57b8867945aedd635`.
 Pure ZUI14 stock boot is not a supported template. An already validated hybrid
