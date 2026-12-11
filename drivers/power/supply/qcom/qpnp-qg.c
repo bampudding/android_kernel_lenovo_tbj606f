@@ -36,6 +36,7 @@
 #include "qg-soc.h"
 #include "qg-battery-profile.h"
 #include "qg-defs.h"
+#include "tbj606f-battery-policy.h"
 
 static int qg_debug_mask;
 
@@ -1363,6 +1364,32 @@ done:
 	return IRQ_HANDLED;
 }
 
+static bool qg_tbj606f_reject_empty(struct qpnp_qg *chip)
+{
+	struct power_supply *fg;
+	union power_supply_propval soc = { .intval = -1 };
+	union power_supply_propval voltage = { .intval = -1 };
+	int pmic_uv;
+	int rc;
+
+	if (!IS_ENABLED(CONFIG_TBJ606F_BATTERY_RECOVERY) ||
+	    chip->battery_missing)
+		return false;
+
+	fg = power_supply_get_by_name("mm8013");
+	if (!fg)
+		return false;
+	rc = power_supply_get_property(fg, POWER_SUPPLY_PROP_batt_cap, &soc);
+	if (!rc)
+		rc = power_supply_get_property(fg, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+					       &voltage);
+	power_supply_put(fg);
+	if (rc || qg_get_battery_voltage(chip, &pmic_uv))
+		return false;
+
+	return tbj606f_ignore_empty_irq(soc.intval, voltage.intval, pmic_uv);
+}
+
 static irqreturn_t qg_vbat_empty_handler(int irq, void *data)
 {
 	struct qpnp_qg *chip = data;
@@ -1380,6 +1407,12 @@ static irqreturn_t qg_vbat_empty_handler(int irq, void *data)
 	if ((status & BATTERY_MISSING_INT_RT_STS_BIT) ||
 			chip->battery_missing)
 		return IRQ_HANDLED;
+
+	/* Preserve the stock empty path when either measurement is invalid. */
+	if (!rc && qg_tbj606f_reject_empty(chip)) {
+		pr_info_ratelimited("P11: ignored transient VBATT empty\n");
+		return IRQ_HANDLED;
+	}
 
 	pr_warn("VBATT EMPTY SOC = 0\n");
 
@@ -4242,13 +4275,17 @@ static int qg_parse_dt(struct qpnp_qg *chip)
 	/* VBAT thresholds */
 	rc = of_property_read_u32(node, "qcom,vbatt-empty-mv", &temp);
 	if (rc < 0)
-		chip->dt.vbatt_empty_mv = DEFAULT_VBATT_EMPTY_MV;
+		chip->dt.vbatt_empty_mv =
+			IS_ENABLED(CONFIG_TBJ606F_BATTERY_RECOVERY) ?
+			TBJ606F_EMPTY_MV : DEFAULT_VBATT_EMPTY_MV;
 	else
 		chip->dt.vbatt_empty_mv = temp;
 
 	rc = of_property_read_u32(node, "qcom,vbatt-empty-cold-mv", &temp);
 	if (rc < 0)
-		chip->dt.vbatt_empty_cold_mv = DEFAULT_VBATT_EMPTY_COLD_MV;
+		chip->dt.vbatt_empty_cold_mv =
+			IS_ENABLED(CONFIG_TBJ606F_BATTERY_RECOVERY) ?
+			TBJ606F_EMPTY_COLD_MV : DEFAULT_VBATT_EMPTY_COLD_MV;
 	else
 		chip->dt.vbatt_empty_cold_mv = temp;
 
@@ -4260,7 +4297,9 @@ static int qg_parse_dt(struct qpnp_qg *chip)
 
 	rc = of_property_read_u32(node, "qcom,vbatt-low-mv", &temp);
 	if (rc < 0)
-		chip->dt.vbatt_low_mv = DEFAULT_VBATT_LOW_MV;
+		chip->dt.vbatt_low_mv =
+			IS_ENABLED(CONFIG_TBJ606F_BATTERY_RECOVERY) ?
+			TBJ606F_LOW_MV : DEFAULT_VBATT_LOW_MV;
 	else
 		chip->dt.vbatt_low_mv = temp;
 
@@ -4272,7 +4311,9 @@ static int qg_parse_dt(struct qpnp_qg *chip)
 
 	rc = of_property_read_u32(node, "qcom,vbatt-cutoff-mv", &temp);
 	if (rc < 0)
-		chip->dt.vbatt_cutoff_mv = DEFAULT_VBATT_CUTOFF_MV;
+		chip->dt.vbatt_cutoff_mv =
+			IS_ENABLED(CONFIG_TBJ606F_BATTERY_RECOVERY) ?
+			TBJ606F_CUTOFF_MV : DEFAULT_VBATT_CUTOFF_MV;
 	else
 		chip->dt.vbatt_cutoff_mv = temp;
 

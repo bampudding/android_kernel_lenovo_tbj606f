@@ -15,6 +15,15 @@ config QPNP_SMB5
 	  VBUS and VCONN regulators are registered for supporting OTG,
 	  and powered Type-C cables respectively.
 
+config TBJ606F_BATTERY_RECOVERY
+	bool "Lenovo TB-J606F MM8013 low-voltage recovery"
+	depends on QPNP_SMB5 && QPNP_QG
+	help
+	  Enable only for the TB-J606F build with the OEM MM8013 gauge.
+	  Use its battery-specific thresholds as defaults, with the usual
+	  DT overrides. Suppress a transient empty report only when both
+	  gauges supply valid, sufficiently high readings.
+
 config QPNP_SMBLITE
 	tristate "SMBLITE Battery Charger"
 	depends on MFD_SPMI_PMIC

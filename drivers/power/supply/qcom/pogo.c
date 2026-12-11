@@ -309,6 +309,7 @@ static int dock_pogo_set_property(struct power_supply *psy,
 	 break;
     case POWER_SUPPLY_PROP_TYPEC_CC_ORIENTATION:
 	 pogo_typec_rotation = val->intval;
+	 break;
 
     default:
         return -EINVAL;

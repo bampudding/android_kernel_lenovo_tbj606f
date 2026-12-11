@@ -49,7 +49,11 @@ static struct work_struct input_boost_work;
 
 static bool input_boost_enabled;
 
+#ifdef CONFIG_TBJ606F_INPUT_BOOST_400MS
+#define MAX_INPUT_BOOST_MS 400
+#else
 #define MAX_INPUT_BOOST_MS 80
+#endif
 
 static unsigned int input_boost_ms = 40;
 show_one(input_boost_ms);

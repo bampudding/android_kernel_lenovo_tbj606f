@@ -15,6 +15,15 @@ config ZRAM
 
 	  See Documentation/blockdev/zram.txt for more information.
 
+config TBJ606F_ZRAM_LZ4_DEFAULT
+	bool "Use LZ4 as the default zRAM codec on Lenovo TB-J606F"
+	depends on ZRAM=y && CRYPTO_LZ4=y
+	default n
+	help
+	  Default to built-in LZ4 before Android provisions zRAM swap.
+	  The compressor remains selectable before initialization. This
+	  option does not recycle an active device or change its size.
+
 config ZRAM_DEDUP
 	bool "Deduplication support for ZRAM data"
 	depends on ZRAM

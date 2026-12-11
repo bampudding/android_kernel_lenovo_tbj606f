@@ -67,7 +67,7 @@
 /* USB Type-C Tab */
 #define Type_C_Supports_Vconn_Powered_Accessory YES
 #define Type_C_Implements_Try_SRC NO
-#define Type_C_Implements_Try_SNK YES
+#define Type_C_Implements_Try_SNK NO
 #define Rp_Value 2                          /* 0: Def 1: 1.5A 2: 3A Advertised*/
 #define Type_C_Is_VCONN_Powered_Accessory NO    /* Not Currently Implemented */
 #define Type_C_Is_Debug_Target_SRC YES

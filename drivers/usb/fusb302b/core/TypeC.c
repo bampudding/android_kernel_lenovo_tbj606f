@@ -1432,6 +1432,9 @@ void RoleSwapToAttachedSource(struct Port *port)
     port->Registers.Mask.M_COMP_CHNG = 0;
     DeviceWrite(port->I2cAddr, regMask, 1, &port->Registers.Mask.byte);
 
+    notify_observers((port->CCPin == CC1) ? CC1_ORIENT : CC2_ORIENT,
+                     port->I2cAddr, 0);
+
     port->SinkCurrent = utccNone;
     TimerDisable(&port->StateTimer);
     TimerDisable(&port->PDDebounceTimer);

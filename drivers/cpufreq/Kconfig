@@ -203,6 +203,15 @@ config CPU_BOOST
 
 	  If in doubt, say N.
 
+config TBJ606F_INPUT_BOOST_400MS
+	bool "Allow up to 400 ms input boost on Lenovo TB-J606F"
+	depends on CPU_BOOST
+	default n
+	help
+	  Permit the P11 input profile to request a boost of up to 400 ms.
+	  This does not change event throttling, OPP limits or thermal
+	  protection. The default input boost duration remains unchanged.
+
 config CPU_FREQ_GOV_SCHEDUTIL
 	bool "'schedutil' cpufreq policy governor"
 	depends on CPU_FREQ && SMP

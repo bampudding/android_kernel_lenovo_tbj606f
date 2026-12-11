@@ -261,12 +261,21 @@ static int single_step_handler(unsigned long addr, unsigned int esr,
 		 */
 		user_rewind_single_step(current);
 	} else if (!handler_found) {
-		pr_warn("Unexpected kernel single-step exception at EL1\n");
+		{
+			static bool ss_dumped;
+			pr_warn_ratelimited("Unexpected kernel single-step exception at EL1 comm=%s pid=%d\n", current->comm, current->pid);
+			if (!ss_dumped) {
+				ss_dumped = true;
+				dump_stack();
+			}
+		}
 		/*
-		 * Re-enable stepping since we know that we will be
-		 * returning to regs.
+		 * No step handler is registered for this kernel thread.
+		 * Do not re-enable single-step on return: doing so
+		 * re-triggers this exception after every instruction
+		 * and livelocks the CPU in an exception storm. Drop
+		 * the step request instead (TB-J606F binderfs boot).
 		 */
-		set_regs_spsr_ss(regs);
 	}
 
 	return 0;

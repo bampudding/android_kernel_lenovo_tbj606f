@@ -23,6 +23,9 @@
 #include "smb5-reg.h"
 #include "smb5-lib.h"
 #include "schgm-flash.h"
+#include "tbj606f-battery-policy.h"
+#include <linux/jiffies.h>
+#include <linux/mutex.h>
 
 int cap_bak = 10;
 int tmp_bak = 250;
@@ -1690,6 +1693,62 @@ static enum power_supply_property smb5_batt_props[] = {
 };
 
 #define DEBUG_ACCESSORY_TEMP_DECIDEGC	250
+static DEFINE_MUTEX(p11_capacity_lock);
+static int p11_last_capacity = -1;
+static unsigned long p11_next_capacity_step;
+
+static int smb5_tbj606f_capacity(struct smb_charger *chg,
+				 struct power_supply *fg,
+				 union power_supply_propval *val)
+{
+	union power_supply_propval sample = { .intval = -1 };
+	union power_supply_propval fg_voltage = { .intval = -1 };
+	union power_supply_propval pmic_voltage = { .intval = -1 };
+	int rc;
+
+	rc = smblib_get_prop_batt_capacity(chg, val);
+	if (!fg || power_supply_get_property(fg, POWER_SUPPLY_PROP_batt_cap,
+					    &sample) ||
+	    sample.intval < 0 || sample.intval > 100) {
+		mutex_lock(&p11_capacity_lock);
+		p11_last_capacity = -1;
+		mutex_unlock(&p11_capacity_lock);
+		return rc;
+	}
+
+	/* Read gauges outside the lock. Never use cached voltage for this. */
+	if (power_supply_get_property(fg, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+				      &fg_voltage))
+		fg_voltage.intval = -1;
+	if (smblib_get_prop_from_bms(chg, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+				     &pmic_voltage))
+		pmic_voltage.intval = -1;
+
+	mutex_lock(&p11_capacity_lock);
+	if (tbj606f_limit_soc_step(p11_last_capacity, sample.intval,
+				   fg_voltage.intval, pmic_voltage.intval)) {
+		/*
+		 * Rate-limit the step across repeated sysfs/HAL reads, not
+		 * just per caller. A real or unreadable low-voltage event
+		 * bypasses this filter.
+		 */
+		if (time_after_eq(jiffies, p11_next_capacity_step)) {
+			--p11_last_capacity;
+			p11_next_capacity_step = jiffies + HZ;
+		}
+	} else {
+		if (!rc && val->intval == 0 &&
+		    !tbj606f_above_voltage(fg_voltage.intval, pmic_voltage.intval,
+					  TBJ606F_CUTOFF_MV))
+			sample.intval = 0;
+		p11_last_capacity = sample.intval;
+		p11_next_capacity_step = jiffies;
+	}
+	val->intval = p11_last_capacity;
+	mutex_unlock(&p11_capacity_lock);
+	return 0;
+}
+
 static int smb5_batt_get_prop(struct power_supply *psy,
 		enum power_supply_property psp,
 		union power_supply_propval *val)
@@ -1716,6 +1775,10 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 		rc = smblib_get_prop_batt_charge_type(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
+		if (IS_ENABLED(CONFIG_TBJ606F_BATTERY_RECOVERY)) {
+			rc = smb5_tbj606f_capacity(chg, ext_psy, val);
+			break;
+		}
 		rc = smblib_get_prop_batt_capacity(chg, val);
 		if (ext_psy)
 		{
@@ -1901,9 +1964,13 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 		break;
 	default:
 		pr_err("batt power supply prop %d not supported\n", psp);
+		if (ext_psy)
+			power_supply_put(ext_psy);
 		return -EINVAL;
 	}
 
+	if (ext_psy)
+		power_supply_put(ext_psy);
 	if (rc < 0) {
 		pr_debug("Couldn't get prop %d rc = %d\n", psp, rc);
 		return -ENODATA;
