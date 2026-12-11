@@ -38,7 +38,11 @@ reproduction helpers on branch `opensource/tbj606f-a16-zui14`.
 
 ## Download / installation
 
-**[Download public v5 flash kit ZIP](https://github.com/bampudding/linux_kernel_lenovo_tbj606f/releases/tag/tbj606f-a16-zui14-public-v5)**.
+**[Download public v5 flash kit ZIP](https://github.com/bampudding/android_kernel_lenovo_tbj606f/releases/tag/tbj606f-a16-zui14-public-v5)**.
+
+> The `android17` branch carries the in-progress Android 17 (SDK 37) GSI
+> bring-up. It is experimental and not yet boot-verified; the default
+> `main` branch above is the supported Android 16 baseline.
 Download the single `tbj606f-a16-zui14-public-v5-flash-kit.zip`, extract it,
 read `README-START-HERE.md`, and run `python3 verify-package.py`. This includes
 the validated kernel, compatibility module, installer, boot/vendor construction
