@@ -548,6 +548,19 @@ int kgsl_devfreq_target(struct device *dev, unsigned long *freq, u32 flags)
 	level = pwr->active_pwrlevel;
 	pwr_level = &pwr->pwrlevels[level];
 
+	/* Interactive boost is a request, not a change to thermal/OPP limits.
+	 * Do not interrupt an active thermal frequency duty cycle.
+	 */
+	if (kgsl_p11_touch_active(device) &&
+	    pwr->thermal_cycle != CYCLE_ACTIVE) {
+		device->pwrscale.popp_level = 0;
+		clear_bit(POPP_PUSH, &device->pwrscale.popp_state);
+		kgsl_pwrctrl_pwrlevel_change(device, KGSL_PWRLEVEL_TURBO);
+		*freq = kgsl_pwrctrl_active_freq(pwr);
+		mutex_unlock(&device->mutex);
+		return 0;
+	}
+
 	/* If the governor recommends a new frequency, update it here */
 	if (rec_freq != cur_freq) {
 		level = pwr->max_pwrlevel;

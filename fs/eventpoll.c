@@ -1116,6 +1116,9 @@ struct file *get_epoll_tfile_raw_ptr(struct file *file, int tfd,
  * mechanism. It is called by the stored file descriptors when they
  * have events to report.
  */
+/* Internal waitqueue helper: caller already holds wq_head->lock. */
+extern void __wake_up_locked_sync(struct wait_queue_head *wq_head, unsigned int mode);
+
 static int ep_poll_callback(wait_queue_entry_t *wait, unsigned mode, int sync, void *key)
 {
 	int pwake = 0;
@@ -1196,7 +1199,10 @@ static int ep_poll_callback(wait_queue_entry_t *wait, unsigned mode, int sync, v
 				break;
 			}
 		}
-		wake_up_locked(&ep->wq);
+		if (sync)
+			__wake_up_locked_sync(&ep->wq, TASK_NORMAL);
+		else
+			wake_up_locked(&ep->wq);
 	}
 	if (waitqueue_active(&ep->poll_wait))
 		pwake++;

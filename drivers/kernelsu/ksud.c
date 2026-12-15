@@ -195,9 +195,9 @@ int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
 		if (argc > 1 && !init_second_stage_executed) {
 			const char __user *p = get_user_arg_ptr(*argv, 1);
 			if (p && !IS_ERR(p)) {
-				char first_arg[16];
+				char first_arg[16] = {};
 				ksu_strncpy_from_user_retry(
-					first_arg, p, sizeof(first_arg));
+					first_arg, p, sizeof(first_arg) - 1);
 				pr_info("/system/bin/init first arg: %s\n",
 					first_arg);
 				if (!strcmp(first_arg, "second_stage")) {
@@ -220,9 +220,9 @@ int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
 			/* This applies to versions between Android 6 ~ 7 */
 			const char __user *p = get_user_arg_ptr(*argv, 1);
 			if (p && !IS_ERR(p)) {
-				char first_arg[16];
+				char first_arg[16] = {};
 				ksu_strncpy_from_user_retry(
-					first_arg, p, sizeof(first_arg));
+					first_arg, p, sizeof(first_arg) - 1);
 				pr_info("/init first arg: %s\n", first_arg);
 				if (!strcmp(first_arg, "--second-stage")) {
 					pr_info("/init second_stage executed\n");

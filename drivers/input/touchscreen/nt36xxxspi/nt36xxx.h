@@ -111,7 +111,7 @@ extern const uint16_t gesture_key_array[];
 #define CHECK_PEN_DATA_CHECKSUM 0
 
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
-#define NVT_CHARGER_NOTIFIER_CALLBACK		0
+#define NVT_CHARGER_NOTIFIER_CALLBACK		1
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
 
 struct nvt_ts_data {
@@ -175,14 +175,16 @@ struct nvt_ts_data {
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
     struct notifier_block notifier_charger;
-    struct workqueue_struct *nvt_charger_wq;
     struct work_struct  nvt_charger_work;
-    uint8_t charger_mode;
-    uint8_t update_floating;
+    int charger_mode;
+    bool charger_ready;
+    bool charger_fw_ready;
 #endif
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
 	//+OAK4146,shenwenbin.wt,ADD,20220125,add TP game mode
 	uint8_t game_mode_state;
+	bool game_mode_configured;
+	bool edge_grid_configured;
 	int32_t edge_cmd_param[4];
 	//-OAK4146,shenwenbin.wt,ADD,20220125,add TP game mode
 };
@@ -279,6 +281,8 @@ void nvt_fw_crc_enable(void);
 void nvt_tx_auto_copy_mode(void);
 int32_t nvt_update_firmware(char *firmware_name);
 int32_t nvt_check_fw_reset_state(RST_COMPLETE_STATE check_reset_state);
+bool nvt_p11_replay_ready(void);
+void nvt_p11_wait_ack(void);
 int32_t nvt_get_fw_info(void);
 int32_t nvt_clear_fw_status(void);
 int32_t nvt_check_fw_status(void);
@@ -290,7 +294,7 @@ extern void nvt_esd_check_enable(uint8_t enable);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-void nvt_set_charger_mode(void);
+void nvt_charger_fw_state(bool ready);
 #endif
 int32_t nvt_edge_reject_set(int32_t status);
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode

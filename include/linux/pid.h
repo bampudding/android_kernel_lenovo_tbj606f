@@ -66,6 +66,11 @@ struct pid
 
 extern struct pid init_struct_pid;
 
+/* Internal pidfd interfaces; no changes to the public struct pid layout. */
+struct file;
+extern struct pid *p11_pidfd_pid(const struct file *file);
+extern void p11_pidfd_notify(struct task_struct *task);
+
 static inline struct pid *get_pid(struct pid *pid)
 {
 	if (pid)

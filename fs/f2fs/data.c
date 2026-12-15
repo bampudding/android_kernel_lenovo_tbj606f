@@ -116,6 +116,7 @@ enum bio_post_read_step {
 	STEP_DECRYPT,
 	STEP_DECOMPRESS_NOWQ,		/* normal cluster data: no decompression work */
 	STEP_DECOMPRESS,		/* compressed cluster data: handle in workqueue */
+	STEP_VERITY,
 };
 
 struct bio_post_read_ctx {
@@ -178,6 +179,28 @@ static void f2fs_decompress_work(struct bio_post_read_ctx *ctx)
 	__read_end_io(ctx->bio, true);
 }
 
+/* Merkle reads can allocate another post-read context. */
+static void f2fs_verity_work(struct work_struct *work)
+{
+	struct bio_post_read_ctx *ctx =
+		container_of(work, struct bio_post_read_ctx, work);
+	struct bio *bio = ctx->bio;
+	mempool_free(ctx, bio_post_read_ctx_pool);
+	bio->bi_private = NULL;
+	if (!bio->bi_status)
+		fsverity_verify_bio(bio);
+	__f2fs_read_end_io(bio, false);
+}
+
+static bool f2fs_queue_verity(struct bio_post_read_ctx *ctx)
+{
+	if (!(ctx->enabled_steps & (1 << STEP_VERITY)))
+		return false;
+	INIT_WORK(&ctx->work, f2fs_verity_work);
+	fsverity_enqueue_verify_work(&ctx->work);
+	return true;
+}
+
 static void f2fs_post_read_work(struct work_struct *work)
 {
 	struct bio_post_read_ctx *ctx =
@@ -189,6 +212,8 @@ static void f2fs_post_read_work(struct work_struct *work)
 	if (ctx->enabled_steps & (1 << STEP_DECOMPRESS))
 		f2fs_decompress_work(ctx);
 
+	if (f2fs_queue_verity(ctx))
+		return;
 	__f2fs_read_end_io(ctx->bio,
 		ctx->enabled_steps & (1 << STEP_DECOMPRESS));
 }
@@ -208,6 +233,8 @@ static void bio_post_read_processing(struct bio_post_read_ctx *ctx)
 		return;
 	}
 
+	if (f2fs_queue_verity(ctx))
+		return;
 	__f2fs_read_end_io(ctx->bio, false);
 }
 
@@ -796,8 +823,28 @@ out:
 	up_write(&io->io_rwsem);
 }
 
+static inline bool f2fs_need_verity(const struct inode *inode, pgoff_t idx)
+{
+	return fsverity_active(inode) &&
+	       idx < DIV_ROUND_UP(inode->i_size, PAGE_SIZE);
+}
+
+static inline loff_t f2fs_readpage_limit(struct inode *inode)
+{
+	if (f2fs_verity_protected(inode))
+		return inode->i_sb->s_maxbytes;
+	return i_size_read(inode);
+}
+
+static bool f2fs_bio_has_verity(struct bio *bio)
+{
+	struct bio_post_read_ctx *ctx = bio->bi_private;
+	return ctx && (ctx->enabled_steps & (1 << STEP_VERITY));
+}
+
 static struct bio *f2fs_grab_read_bio(struct inode *inode, block_t blkaddr,
-				unsigned nr_pages, unsigned op_flag, bool for_write)
+				unsigned nr_pages, unsigned op_flag,
+				pgoff_t first_idx, bool for_write)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct bio *bio;
@@ -818,6 +865,8 @@ static struct bio *f2fs_grab_read_bio(struct inode *inode, block_t blkaddr,
 		post_read_steps |= 1 << STEP_DECRYPT;
 	if (f2fs_compressed_file(inode))
 		post_read_steps |= 1 << STEP_DECOMPRESS_NOWQ;
+	if (f2fs_need_verity(inode, first_idx))
+		post_read_steps |= 1 << STEP_VERITY;
 	if (post_read_steps) {
 		ctx = mempool_alloc(bio_post_read_ctx_pool, GFP_NOFS);
 		if (!ctx) {
@@ -840,7 +889,7 @@ static int f2fs_submit_page_read(struct inode *inode, struct page *page,
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct bio *bio;
 
-	bio = f2fs_grab_read_bio(inode, blkaddr, 1, 0, for_write);
+	bio = f2fs_grab_read_bio(inode, blkaddr, 1, 0, page->index, for_write);
 	if (IS_ERR(bio))
 		return PTR_ERR(bio);
 
@@ -1024,6 +1073,11 @@ got_it:
 	 */
 	if (dn.data_blkaddr == NEW_ADDR) {
 		zero_user_segment(page, 0, PAGE_SIZE);
+		if (f2fs_need_verity(inode, index) &&
+		    !fsverity_verify_page(page)) {
+			err = -EIO;
+			goto put_err;
+		}
 		if (!PageUptodate(page))
 			SetPageUptodate(page);
 		unlock_page(page);
@@ -1837,7 +1891,7 @@ static int f2fs_read_single_page(struct inode *inode, struct page *page,
 
 	block_in_file = (sector_t)page_index(page);
 	last_block = block_in_file + nr_pages;
-	last_block_in_file = (i_size_read(inode) + blocksize - 1) >>
+	last_block_in_file = (f2fs_readpage_limit(inode) + blocksize - 1) >>
 							blkbits;
 	if (last_block > last_block_in_file)
 		last_block = last_block_in_file;
@@ -1868,7 +1922,8 @@ got_it:
 		block_nr = map->m_pblk + block_in_file - map->m_lblk;
 		SetPageMappedToDisk(page);
 
-		if (!PageUptodate(page) && (!PageSwapCache(page) &&
+		if (!f2fs_verity_protected(inode) &&
+		    !PageUptodate(page) && (!PageSwapCache(page) &&
 					!cleancache_get_page(page))) {
 			SetPageUptodate(page);
 			goto confused;
@@ -1882,6 +1937,11 @@ got_it:
 	} else {
 zero_out:
 		zero_user_segment(page, 0, PAGE_SIZE);
+		if (f2fs_need_verity(inode, page->index) &&
+		    !fsverity_verify_page(page)) {
+			ret = -EIO;
+			goto out;
+		}
 		if (!PageUptodate(page))
 			SetPageUptodate(page);
 		unlock_page(page);
@@ -1893,7 +1953,8 @@ zero_out:
 	 * BIO off first?
 	 */
 	if (bio && (*last_block_in_bio != block_nr - 1 ||
-		!__same_bdev(F2FS_I_SB(inode), block_nr, bio))) {
+		!__same_bdev(F2FS_I_SB(inode), block_nr, bio) ||
+		f2fs_need_verity(inode, page->index) != f2fs_bio_has_verity(bio))) {
 submit_and_realloc:
 		__f2fs_submit_read_bio(F2FS_I_SB(inode), bio, DATA);
 		bio = NULL;
@@ -1908,7 +1969,7 @@ submit_and_realloc:
 
 	if (bio == NULL) {
 		bio = f2fs_grab_read_bio(inode, block_nr, nr_pages,
-				is_readahead ? REQ_RAHEAD : 0, false);
+				is_readahead ? REQ_RAHEAD : 0, page->index, false);
 		if (IS_ERR(bio)) {
 			ret = PTR_ERR(bio);
 			bio = NULL;
@@ -2039,7 +2100,7 @@ submit_and_realloc:
 		if (!bio) {
 			bio = f2fs_grab_read_bio(inode, blkaddr, nr_pages,
 					is_readahead ? REQ_RAHEAD : 0,
-					page->index);
+					page->index, false);
 			if (IS_ERR(bio)) {
 				ret = PTR_ERR(bio);
 				bio = NULL;
@@ -2534,7 +2595,7 @@ int f2fs_write_single_data_page(struct page *page, int *submitted,
 	if (unlikely(is_sbi_flag_set(sbi, SBI_POR_DOING)))
 		goto redirty_out;
 
-	if (page->index < end_index || compr_blocks)
+	if (page->index < end_index || f2fs_verity_in_progress(inode) || compr_blocks)
 		goto write;
 
 	/*
@@ -3015,7 +3076,7 @@ static void f2fs_write_failed(struct address_space *mapping, loff_t to)
 	struct inode *inode = mapping->host;
 	loff_t i_size = i_size_read(inode);
 
-	if (to > i_size) {
+	if (to > i_size && !f2fs_verity_in_progress(inode)) {
 		down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
 		down_write(&F2FS_I(inode)->i_mmap_sem);
 
@@ -3046,7 +3107,8 @@ static int prepare_write_begin(struct f2fs_sb_info *sbi,
 	 * the block addresses when there is no need to fill the page.
 	 */
 	if (!f2fs_has_inline_data(inode) && len == PAGE_SIZE &&
-			!is_inode_flag_set(inode, FI_NO_PREALLOC))
+			!is_inode_flag_set(inode, FI_NO_PREALLOC) &&
+			!f2fs_verity_in_progress(inode))
 		return 0;
 
 	/* f2fs_lock_op avoids race between write CP and convert_inline_page */
@@ -3216,7 +3278,8 @@ repeat:
 	if (len == PAGE_SIZE || PageUptodate(page))
 		return 0;
 
-	if (!(pos & (PAGE_SIZE - 1)) && (pos + len) >= i_size_read(inode)) {
+	if (!(pos & (PAGE_SIZE - 1)) && (pos + len) >= i_size_read(inode) &&
+			!f2fs_verity_in_progress(inode)) {
 		zero_user_segment(page, len, PAGE_SIZE);
 		return 0;
 	}
@@ -3290,7 +3353,7 @@ static int f2fs_write_end(struct file *file,
 
 	set_page_dirty(page);
 
-	if (pos + copied > i_size_read(inode))
+	if (pos + copied > i_size_read(inode) && !f2fs_verity_in_progress(inode))
 		f2fs_i_size_write(inode, pos + copied);
 unlock_out:
 	f2fs_put_page(page, 1);

@@ -35,6 +35,8 @@
 /* Should be same as EXT4_XATTR_INDEX_ENCRYPTION */
 #define F2FS_XATTR_INDEX_ENCRYPTION		9
 
+#define F2FS_XATTR_INDEX_VERITY 11
+#define F2FS_XATTR_NAME_VERITY "v"
 #define F2FS_XATTR_NAME_ENCRYPTION_CONTEXT	"c"
 
 struct f2fs_xattr_header {

@@ -33,6 +33,7 @@ static unsigned int major_number; /* the major number of the device */
 static struct cdev penraw_char_dev; /* character device */
 static struct class* penraw_char_dev_class = NULL; /* class object */
 
+extern spinlock_t nvt_pen_buffer_lock;
 extern struct nova_pen_info pen_buffer[NOVA_MAX_BUFFER];
 extern unsigned char pen_report_num;
 extern unsigned char pen_buffer_wp;
@@ -59,10 +60,10 @@ static void penraw_close(struct inode * inode, struct file * file)
 #define PENRAW_IOC_TYPE 'P'
 #define PENRAW_GET_VALUES _IOR(PENRAW_IOC_TYPE, 0, struct io_pen_report)
 
-static struct io_pen_report pen_report;	// return report
 static long penraw_ioctl(struct file *file, 
 	      unsigned int cmd, unsigned long arg)
 {
+	struct io_pen_report pen_report;
 	int len = 0;
 	unsigned long	flags;
 	struct nova_pen_info *ppen_info;
@@ -76,10 +77,9 @@ static long penraw_ioctl(struct file *file,
 	switch(cmd)
 	{
 		case PENRAW_GET_VALUES:
-			local_irq_save(flags);
+			spin_lock_irqsave(&nvt_pen_buffer_lock, flags);
 			wp = pen_buffer_wp;
-			num = pen_report_num;
-			local_irq_restore(flags);
+			num = min_t(unsigned char, pen_report_num, MAX_IO_CONTROL_REPORT);
 			if(MAX_IO_CONTROL_REPORT <= num) {
 				pen_buffer_rp = (unsigned char)((wp + (NOVA_MAX_BUFFER - MAX_IO_CONTROL_REPORT)) % NOVA_MAX_BUFFER);
 			} else {
@@ -98,6 +98,7 @@ static long penraw_ioctl(struct file *file,
 				//NVT_LOG("cnt=%d, state=%d,frame=%d\n",cnt, pen_report.pen_info[cnt].coords.status, pen_report.pen_info[cnt].frame_no);
 			}
 			
+			spin_unlock_irqrestore(&nvt_pen_buffer_lock, flags);
 			if (copy_to_user((void __user *)arg, &pen_report, sizeof(pen_report))) {
 				return -EFAULT;
 			}

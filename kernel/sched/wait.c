@@ -155,6 +155,13 @@ void __wake_up_locked(struct wait_queue_head *wq_head, unsigned int mode, int nr
 }
 EXPORT_SYMBOL_GPL(__wake_up_locked);
 
+/* Internal helper; not exported to modules. */
+void __wake_up_locked_sync(struct wait_queue_head *wq_head, unsigned int mode);
+void __wake_up_locked_sync(struct wait_queue_head *wq_head, unsigned int mode)
+{
+	__wake_up_common(wq_head, mode, 1, WF_SYNC, NULL, NULL);
+}
+
 void __wake_up_locked_key(struct wait_queue_head *wq_head, unsigned int mode, void *key)
 {
 	__wake_up_common(wq_head, mode, 1, 0, key, NULL);

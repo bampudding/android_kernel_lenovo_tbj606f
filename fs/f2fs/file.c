@@ -546,6 +546,9 @@ static int f2fs_file_open(struct inode *inode, struct file *filp)
 	if (!f2fs_is_compress_backend_ready(inode))
 		return -EOPNOTSUPP;
 
+	err = fsverity_file_open(inode, filp);
+	if (err)
+		return err;
 	filp->f_mode |= FMODE_NOWAIT;
 
 	return dquot_file_open(inode, filp);
@@ -830,7 +833,9 @@ int f2fs_getattr(const struct path *path, struct kstat *stat,
 	if (flags & F2FS_NODUMP_FL)
 		stat->attributes |= STATX_ATTR_NODUMP;
 
-	stat->attributes_mask |= (STATX_ATTR_COMPRESSED |
+	if (IS_VERITY(inode))
+		stat->attributes |= STATX_ATTR_VERITY;
+	stat->attributes_mask |= (STATX_ATTR_VERITY | STATX_ATTR_COMPRESSED |
 				  STATX_ATTR_APPEND |
 				  STATX_ATTR_ENCRYPTED |
 				  STATX_ATTR_IMMUTABLE |
@@ -896,6 +901,11 @@ int f2fs_setattr(struct dentry *dentry, struct iattr *attr)
 	err = fscrypt_prepare_setattr(dentry, attr);
 	if (err)
 		return err;
+	err = fsverity_prepare_setattr(dentry, attr);
+	if (err)
+		return err;
+	if ((attr->ia_valid & ATTR_SIZE) && f2fs_verity_in_progress(inode))
+		return -EBUSY;
 
 	if (is_quota_modification(inode, attr)) {
 		err = dquot_initialize(inode);
@@ -1708,6 +1718,10 @@ static long f2fs_fallocate(struct file *file, int mode,
 		return -EOPNOTSUPP;
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto out;
+	}
 
 	if (mode & FALLOC_FL_PUNCH_HOLE) {
 		if (offset >= inode->i_size)
@@ -1784,7 +1798,7 @@ static int f2fs_setflags_common(struct inode *inode, u32 iflags, u32 mask)
 	f2fs_bug_on(F2FS_I_SB(inode), (iflags & ~mask));
 
 	/* Is it quota file? Do not allow user to mess with it */
-	if (IS_NOQUOTA(inode))
+	if (IS_NOQUOTA(inode) || f2fs_verity_protected(inode))
 		return -EPERM;
 
 	if (iflags & (F2FS_COMPR_FL | F2FS_NOCOMP_FL)) {
@@ -1865,7 +1879,7 @@ static const struct {
 		FS_PROJINHERIT_FL |	\
 		FS_ENCRYPT_FL |		\
 		FS_INLINE_DATA_FL |	\
-		FS_NOCOW_FL)
+		FS_NOCOW_FL | FS_VERITY_FL)
 
 #define F2FS_SETTABLE_FS_FL (		\
 		FS_COMPR_FL |		\
@@ -1912,6 +1926,8 @@ static int f2fs_ioc_getflags(struct file *filp, unsigned long arg)
 
 	if (IS_ENCRYPTED(inode))
 		fsflags |= FS_ENCRYPT_FL;
+	if (IS_VERITY(inode))
+		fsflags |= FS_VERITY_FL;
 	if (f2fs_has_inline_data(inode) || f2fs_has_inline_dentry(inode))
 		fsflags |= FS_INLINE_DATA_FL;
 	if (is_inode_flag_set(inode, FI_PIN_FILE))
@@ -1988,6 +2004,10 @@ static int f2fs_ioc_start_atomic_write(struct file *filp)
 		return ret;
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto out;
+	}
 
 	f2fs_disable_compressed_file(inode);
 
@@ -2051,6 +2071,10 @@ static int f2fs_ioc_commit_atomic_write(struct file *filp)
 	f2fs_balance_fs(F2FS_I_SB(inode), true);
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto err_out;
+	}
 
 	if (f2fs_is_volatile_file(inode)) {
 		ret = -EINVAL;
@@ -2094,6 +2118,10 @@ static int f2fs_ioc_start_volatile_write(struct file *filp)
 		return ret;
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto out;
+	}
 
 	if (f2fs_is_volatile_file(inode))
 		goto out;
@@ -2126,6 +2154,10 @@ static int f2fs_ioc_release_volatile_write(struct file *filp)
 		return ret;
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto out;
+	}
 
 	if (!f2fs_is_volatile_file(inode))
 		goto out;
@@ -2155,6 +2187,10 @@ static int f2fs_ioc_abort_volatile_write(struct file *filp)
 		return ret;
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto verity_out;
+	}
 
 	if (f2fs_is_atomic_file(inode))
 		f2fs_drop_inmem_pages(inode);
@@ -2166,6 +2202,7 @@ static int f2fs_ioc_abort_volatile_write(struct file *filp)
 
 	clear_inode_flag(inode, FI_ATOMIC_REVOKE_REQUEST);
 
+verity_out:
 	inode_unlock(inode);
 
 	mnt_drop_write_file(filp);
@@ -2487,6 +2524,10 @@ static int f2fs_defragment_range(struct f2fs_sb_info *sbi,
 	f2fs_balance_fs(sbi, true);
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		err = -EPERM;
+		goto out;
+	}
 
 	/* writeback all dirty pages in the range */
 	err = filemap_write_and_wait_range(inode->i_mapping, range->start,
@@ -2690,6 +2731,9 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 			goto out;
 	}
 
+	ret = -EPERM;
+	if (f2fs_verity_protected(src) || f2fs_verity_protected(dst))
+		goto out_unlock;
 	ret = -EINVAL;
 	if (pos_in + len > src->i_size || pos_in + len < pos_in)
 		goto out_unlock;
@@ -3130,6 +3174,10 @@ static int f2fs_ioc_set_pin_file(struct file *filp, unsigned long arg)
 		return ret;
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto out;
+	}
 
 	if (f2fs_should_update_outplace(inode, NULL)) {
 		ret = -EINVAL;
@@ -3328,6 +3376,10 @@ static int f2fs_release_compress_blocks(struct file *filp, unsigned long arg)
 	f2fs_balance_fs(F2FS_I_SB(inode), true);
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto out;
+	}
 
 	writecount = atomic_read(&inode->i_writecount);
 	if ((filp->f_mode & FMODE_WRITE && writecount != 1) || writecount) {
@@ -3498,6 +3550,10 @@ static int f2fs_reserve_compress_blocks(struct file *filp, unsigned long arg)
 	f2fs_balance_fs(F2FS_I_SB(inode), true);
 
 	inode_lock(inode);
+	if (f2fs_verity_protected(inode)) {
+		ret = -EPERM;
+		goto unlock_inode;
+	}
 
 	if (!IS_IMMUTABLE(inode)) {
 		ret = -EINVAL;
@@ -3569,12 +3625,46 @@ out:
 	return ret;
 }
 
+static int f2fs_ioc_enable_verity(struct file *filp, unsigned long arg)
+{
+	if (!f2fs_sb_has_verity(F2FS_I_SB(file_inode(filp))))
+		return -EOPNOTSUPP;
+	return fsverity_ioctl_enable(filp, (const void __user *)arg);
+}
+
+static int f2fs_ioc_measure_verity(struct file *filp, unsigned long arg)
+{
+	if (!f2fs_sb_has_verity(F2FS_I_SB(file_inode(filp))))
+		return -EOPNOTSUPP;
+	return fsverity_ioctl_measure(filp, (void __user *)arg);
+}
+
 long f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
+	/* Mutating legacy ioctls must not race deny_write_access(). */
+	switch (cmd) {
+	case F2FS_IOC_START_ATOMIC_WRITE:
+	case F2FS_IOC_COMMIT_ATOMIC_WRITE:
+	case F2FS_IOC_START_VOLATILE_WRITE:
+	case F2FS_IOC_RELEASE_VOLATILE_WRITE:
+	case F2FS_IOC_ABORT_VOLATILE_WRITE:
+	case F2FS_IOC_MOVE_RANGE:
+	case F2FS_IOC_DEFRAGMENT:
+	case F2FS_IOC_SET_PIN_FILE:
+	case F2FS_IOC_RELEASE_COMPRESS_BLOCKS:
+	case F2FS_IOC_RESERVE_COMPRESS_BLOCKS:
+		if (f2fs_verity_protected(file_inode(filp)))
+			return -EPERM;
+		break;
+	}
 	if (unlikely(f2fs_cp_error(F2FS_I_SB(file_inode(filp)))))
 		return -EIO;
 
 	switch (cmd) {
+	case FS_IOC_ENABLE_VERITY:
+		return f2fs_ioc_enable_verity(filp, arg);
+	case FS_IOC_MEASURE_VERITY:
+		return f2fs_ioc_measure_verity(filp, arg);
 	case F2FS_IOC_GETFLAGS:
 		return f2fs_ioc_getflags(filp, arg);
 	case F2FS_IOC_SETFLAGS:
@@ -3741,6 +3831,8 @@ long f2fs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case F2FS_IOC32_GETVERSION:
 		cmd = F2FS_IOC_GETVERSION;
 		break;
+	case FS_IOC_ENABLE_VERITY:
+	case FS_IOC_MEASURE_VERITY:
 	case F2FS_IOC_START_ATOMIC_WRITE:
 	case F2FS_IOC_COMMIT_ATOMIC_WRITE:
 	case F2FS_IOC_START_VOLATILE_WRITE:

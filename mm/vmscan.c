@@ -334,6 +334,9 @@ unsigned long zone_reclaimable_pages(struct zone *zone)
 		nr += zone_page_state_snapshot(zone, NR_ZONE_INACTIVE_ANON) +
 			zone_page_state_snapshot(zone, NR_ZONE_ACTIVE_ANON);
 
+	/* Account for free pages if no reclaimable LRU pages remain. */
+	if (!nr)
+		nr = zone_page_state_snapshot(zone, NR_FREE_PAGES);
 	return nr;
 }
 

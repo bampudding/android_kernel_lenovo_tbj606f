@@ -70,11 +70,20 @@ int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode,
 
 	char path[sizeof(su) + 1];
 	memset(path, 0, sizeof(path));
+#ifdef CONFIG_KSU_KPROBES_HOOK
 	ksu_strncpy_from_user_nofault(path, *filename_user, sizeof(path));
+#else
+	if (ksu_strncpy_from_user_retry(path, *filename_user, sizeof(path)) < 0)
+		return 0;
+#endif
 
 	if (unlikely(!memcmp(path, su, sizeof(su)))) {
 		pr_info("faccessat su->sh!\n");
-		*filename_user = sh_user_path();
+		{
+			char __user *replacement = sh_user_path();
+			if (replacement)
+				*filename_user = replacement;
+		}
 	}
 
 	return 0;
@@ -115,11 +124,20 @@ int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)
 	pr_info("vfs_statx su->sh!\n");
 	memcpy((void *)filename->name, sh, sizeof(sh));
 #else
+#ifdef CONFIG_KSU_KPROBES_HOOK
 	ksu_strncpy_from_user_nofault(path, *filename_user, sizeof(path));
+#else
+	if (ksu_strncpy_from_user_retry(path, *filename_user, sizeof(path)) < 0)
+		return 0;
+#endif
 
 	if (unlikely(!memcmp(path, su, sizeof(su)))) {
 		pr_info("newfstatat su->sh!\n");
-		*filename_user = sh_user_path();
+		{
+			char __user *replacement = sh_user_path();
+			if (replacement)
+				*filename_user = replacement;
+		}
 	}
 #endif
 
@@ -149,14 +167,20 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 		return 0;
 	}
 
-	if (likely(memcmp(filename->name, su, sizeof(su))))
+	if (likely(strcmp(filename->name, su)))
 		return 0;
 
 	if (!ksu_is_allow_uid(current_uid().val))
 		return 0;
 
 	pr_info("do_execveat_common su found\n");
-	memcpy((void *)filename->name, sh, sizeof(sh));
+	{
+		struct filename *replacement = getname_kernel(sh);
+		if (IS_ERR(replacement))
+			return 0;
+		*filename_ptr = replacement;
+		putname(filename);
+	}
 
 	escape_to_root();
 

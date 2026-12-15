@@ -2606,7 +2606,13 @@ static int kgsl_pwrctrl_enable(struct kgsl_device *device)
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
 	int level, status;
 
-	if (pwr->wakeup_maxpwrlevel) {
+	if (device->pwrscale.enabled && kgsl_p11_touch_active(device) &&
+	    pwr->thermal_cycle != CYCLE_ACTIVE) {
+		device->pwrscale.popp_level = 0;
+		clear_bit(POPP_PUSH, &device->pwrscale.popp_state);
+		level = KGSL_PWRLEVEL_TURBO;
+		pwr->wakeup_maxpwrlevel = 0;
+	} else if (pwr->wakeup_maxpwrlevel) {
 		level = pwr->max_pwrlevel;
 		pwr->wakeup_maxpwrlevel = 0;
 	} else if (kgsl_popp_check(device)) {

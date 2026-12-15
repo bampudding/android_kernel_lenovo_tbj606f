@@ -988,8 +988,7 @@ int32_t nvt_update_firmware(char *firmware_name)
 	int32_t ret = 0;
 	//+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-		if(!strcmp(firmware_name,BOOT_UPDATE_FIRMWARE_NAME))
-			ts->update_floating = 1;
+		nvt_charger_fw_state(false);
 #endif
 	//-OAK700,shenwenbin.wt,add,20211204,add charge mode
 
@@ -1037,9 +1036,8 @@ request_firmware_fail:
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 if(!strcmp(firmware_name,BOOT_UPDATE_FIRMWARE_NAME)){
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-		ts->update_floating = 0;
-		NVT_LOG("nvt_set_charger_mode\n");
-		nvt_set_charger_mode();
+		if (!ret)
+			nvt_charger_fw_state(true);
 #endif
 //+OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
 //	NVT_LOG("nvt_set_panel_direction\n");

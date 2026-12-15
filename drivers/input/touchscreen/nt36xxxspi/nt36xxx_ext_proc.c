@@ -820,6 +820,11 @@ int32_t nvt_cmd_store(uint8_t u8Cmd){
 		return -ERESTARTSYS;
 	}
 
+	if (!nvt_p11_replay_ready()) {
+		mutex_unlock(&ts->lock);
+		return -EAGAIN;
+	}
+
 	//---set xdata index to EVENT BUF ADDR---
 	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 	if (ret < 0) {
@@ -832,19 +837,21 @@ int32_t nvt_cmd_store(uint8_t u8Cmd){
 		//---set cmd status---
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = u8Cmd;
-		CTP_SPI_WRITE(ts->client, buf, 2);
-		msleep(40);
+		ret = CTP_SPI_WRITE(ts->client, buf, 2);
+		nvt_p11_wait_ack();
+		if (ret)
+			continue;
 		//---read cmd status---
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0xFF;
-		CTP_SPI_READ(ts->client, buf, 2);
-		if (buf[1] == 0x00)
+		ret = CTP_SPI_READ(ts->client, buf, 2);
+		if (!ret && buf[1] == 0x00)
 			break;
 	}
 
 	if (unlikely(i == retry)) {
 		NVT_LOG("send Cmd 0x%02X failed, buf[1]=0x%02X\n", u8Cmd, buf[1]);
-		ret = -1;
+		ret = ret ? ret : -EIO;
 	} else {
 		NVT_LOG("send Cmd 0x%02X success, tried %d times\n", u8Cmd, i);
 	}
@@ -863,6 +870,11 @@ int32_t nvt_ext_cmd_store(uint8_t u8Cmd, uint8_t u8subCmd){
 		return -ERESTARTSYS;
 	}
 
+	if (!nvt_p11_replay_ready()) {
+		mutex_unlock(&ts->lock);
+		return -EAGAIN;
+	}
+
 	//---set xdata index to EVENT BUF ADDR---
 	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 	if (ret < 0) {
@@ -876,21 +888,23 @@ int32_t nvt_ext_cmd_store(uint8_t u8Cmd, uint8_t u8subCmd){
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = u8Cmd;
 		buf[2] = u8subCmd;
-		CTP_SPI_WRITE(ts->client, buf, 3);
+		ret = CTP_SPI_WRITE(ts->client, buf, 3);
 
-		msleep(40);
+		nvt_p11_wait_ack();
+		if (ret)
+			continue;
 
 		//---read cmd status---
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0xFF;
-		CTP_SPI_READ(ts->client, buf, 2);
-		if (buf[1] == 0x00)
+		ret = CTP_SPI_READ(ts->client, buf, 2);
+		if (!ret && buf[1] == 0x00)
 			break;
 	}
 
 	if (unlikely(i == retry)) {
 		NVT_LOG("send Cmd 0x%02X 0x%02X failed, buf[1]=0x%02X\n", u8Cmd, u8subCmd, buf[1]);
-		ret = -1;
+		ret = ret ? ret : -EIO;
 	} else {
 		NVT_LOG("send Cmd 0x%02X 0x%02X success, tried %d times\n", u8Cmd, u8subCmd, i);
 	}
@@ -999,6 +1013,7 @@ static ssize_t nvt_game_mode_store(struct file *file, const char *buffer, size_t
 
 	NVT_LOG("moto_apk_state %d!\n", state);
 	ts->game_mode_state = state;
+	WRITE_ONCE(ts->game_mode_configured, true);
 	nvt_game_mode_set(ts->game_mode_state);
 
 	return count;
@@ -1043,6 +1058,11 @@ int32_t nvt_edge_grid_zone_set(void) {
 		return -ERESTARTSYS;
 	}
 
+	if (!nvt_p11_replay_ready()) {
+		mutex_unlock(&ts->lock);
+		return -EAGAIN;
+	}
+
 	//---set xdata index to EVENT BUF ADDR---
 	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
 	if (ret < 0) {
@@ -1061,21 +1081,23 @@ int32_t nvt_edge_grid_zone_set(void) {
 		buf[5] = (uint8_t)((ts->edge_cmd_param[2] >> 8) & 0xFF);
 		buf[6] = (uint8_t)(ts->edge_cmd_param[3] & 0xFF);
 		buf[7] = (uint8_t)((ts->edge_cmd_param[3] >> 8) & 0xFF);
-		CTP_SPI_WRITE(ts->client, buf, 8);
+		ret = CTP_SPI_WRITE(ts->client, buf, 8);
 
-		msleep(40);
+		nvt_p11_wait_ack();
+		if (ret)
+			continue;
 
 		//---read cmd status---
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0xFF;
-		CTP_SPI_READ(ts->client, buf, 2);
-		if (buf[1] == 0x00)
+		ret = CTP_SPI_READ(ts->client, buf, 2);
+		if (!ret && buf[1] == 0x00)
 			break;
 	}
 
 	if (unlikely(i == retry)) {
 		NVT_LOG("send cmd 7F,%02X,%02X,%02X,%02X,%02X,%02X failed, buf[1]=0x%02X\n",  buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[1]);
-		ret = -1;
+		ret = ret ? ret : -EIO;
 	} else {
 		NVT_LOG("send cmd 7F,%02X,%02X,%02X,%02X,%02X,%02X success\n", buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]);
 	}
@@ -1108,6 +1130,8 @@ static ssize_t nvt_edge_grid_zone_store(struct file *file, const char *buffer, s
 
 	NVT_LOG("cmd_parm = %d,%d,%d,%d\n", ts->edge_cmd_param[0], ts->edge_cmd_param[1], ts->edge_cmd_param[2], ts->edge_cmd_param[3]);
 
+	if (ret == 4)
+		WRITE_ONCE(ts->edge_grid_configured, true);
 	ret = nvt_edge_grid_zone_set();
 	if(ret == 0) {
 		ret = count;

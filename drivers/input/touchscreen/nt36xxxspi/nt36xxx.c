@@ -19,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/ktime.h>
 #include <linux/gpio.h>
 #include <linux/proc_fs.h>
 #include <linux/input/mt.h>
@@ -40,6 +41,11 @@
 #endif
 
 #include "nt36xxx.h"
+
+/* Default-off diagnostic: log timings only, never touch data or source. */
+static bool nvt_wake_timing;
+module_param_named(wake_timing, nvt_wake_timing, bool, 0644);
+MODULE_PARM_DESC(wake_timing, "Report Novatek wake/IRQ timing (diagnostic only)");
 #if NVT_TOUCH_ESD_PROTECT
 #include <linux/jiffies.h>
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
@@ -68,6 +74,7 @@ extern void nvt_extra_proc_deinit(void);
 extern int32_t nvt_extra_sysfs_init(void);
 extern void nvt_extra_sysfs_deinit(void);
 
+DEFINE_SPINLOCK(nvt_pen_buffer_lock);
 struct nova_pen_info pen_buffer[NOVA_MAX_BUFFER];
 unsigned char pen_report_num;
 unsigned char pen_frame_no;
@@ -189,6 +196,43 @@ extern void Boot_Update_Firmware(struct work_struct *work);
 
 //+OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
 static struct work_struct ts_restore_cmd_work;
+/* Independent opt-in A/B switches. No policy or firmware delay is removed. */
+static bool nvt_skip_unconfigured_replay = true;
+module_param_named(skip_unconfigured_replay, nvt_skip_unconfigured_replay, bool, 0600);
+MODULE_PARM_DESC(skip_unconfigured_replay, "Skip never configured default replay commands");
+static bool nvt_fast_replay;
+module_param_named(fast_replay, nvt_fast_replay, bool, 0600);
+MODULE_PARM_DESC(fast_replay, "Use high resolution 40 ms ACK waits in NVT restore work");
+static bool nvt_fast_rek;
+module_param_named(fast_rek, nvt_fast_rek, bool, 0600);
+MODULE_PARM_DESC(fast_rek, "Check NVT REK readiness early during panel wake");
+
+/* Called with ts->lock held; preserve user-issued commands, skip only stale replay. */
+bool nvt_p11_replay_ready(void)
+{
+	if (current_work() != &ts_restore_cmd_work)
+		return true;
+	if (!bTouchIsAwake)
+		return false;
+#if WAKEUP_GESTURE
+	if (READ_ONCE(ts->dev_pm_suspend))
+		return false;
+#endif
+#if NVT_CHARGER_NOTIFIER_CALLBACK
+	if (!ts->charger_fw_ready)
+		return false;
+#endif
+	return true;
+}
+
+void nvt_p11_wait_ack(void)
+{
+	if (READ_ONCE(nvt_fast_replay) && current_work() == &ts_restore_cmd_work)
+		usleep_range(40000, 40500);
+	else
+		msleep(40);
+}
+
 static void nvt_restore_cmd_func(struct work_struct *work);
 extern int32_t nvt_edge_reject_set(int32_t status);
 //-OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
@@ -325,8 +369,10 @@ static inline int32_t spi_read_write(struct spi_device *client, uint8_t *buf, si
 		.len    = len,
 	};
 
-	memset(ts->xbuf, 0, len + DUMMY_BYTES);
+	/* Preserve every transmitted byte; only the read dummy byte needs zeroing. */
 	memcpy(ts->xbuf, buf, len);
+	if (rw == NVTREAD)
+		memset(ts->xbuf + len, 0, DUMMY_BYTES);
 
 	switch (rw) {
 		case NVTREAD:
@@ -356,6 +402,9 @@ int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len)
 {
 	int32_t ret = -1;
 	int32_t retries = 0;
+
+	if (!buf || !len || len > NVT_READ_LEN - DUMMY_BYTES || len > NVT_XBUF_LEN - DUMMY_BYTES)
+		return -EINVAL;
 
 	mutex_lock(&ts->xbuf_lock);
 
@@ -390,6 +439,9 @@ int32_t CTP_SPI_WRITE(struct spi_device *client, uint8_t *buf, uint16_t len)
 {
 	int32_t ret = -1;
 	int32_t retries = 0;
+
+	if (!buf || !len || len > NVT_XBUF_LEN - DUMMY_BYTES)
+		return -EINVAL;
 
 	mutex_lock(&ts->xbuf_lock);
 
@@ -909,6 +961,13 @@ static ssize_t nvt_flash_read(struct file *file, char __user *buff, size_t count
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	spi_wr = str[0] >> 7;
+	if ((((str[0] & 0x7F) << 8) | str[1]) > count - 2 ||
+	    !((str[0] & 0x7F) || str[1]) ||
+	    (spi_wr == NVTREAD &&
+	     (((str[0] & 0x7F) << 8) | str[1]) > NVT_READ_LEN - DUMMY_BYTES)) {
+		ret = -EINVAL;
+		goto out;
+	}
 	memcpy(buf, str+2, ((str[0] & 0x7F) << 8) | str[1]);
 
 	if (spi_wr == NVTWRITE) {	//SPI write
@@ -1168,94 +1227,88 @@ void nvt_ts_wakeup_gesture_report(uint8_t gesture_id, uint8_t *data)
 
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-void nvt_set_charger_mode(void)
-{
-    uint8_t buf[8] = {0};
-    int32_t ret = 0;
-
-    NVT_LOG("ts->charger_mode = %d\n",ts->charger_mode);
-    //mutex_lock(&ts->lock);
-    //---set xdata index to EVENT BUF ADDR---
-    ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
-    if (ret < 0) {
-        NVT_ERR("Set event buffer index fail!\n");
-        goto nvt_set_charger_wqu_out;
-    }
-
-    if ((ts->charger_mode == USB_DETECT_IN)||(ts->charger_mode == 4)){
-        buf[0] = EVENT_MAP_HOST_CMD;
-        buf[1] = CMD_CHARGER_ON;
-        ret = CTP_SPI_WRITE(ts->client, buf, 2);
-        if (ret < 0) {
-            NVT_ERR("Write set charger command fail!\n");
-            goto nvt_set_charger_wqu_out;
-        } else {
-            NVT_LOG("set charger on cmd succeeded\n");
-        }
-
-    } else if ((ts->charger_mode == USB_DETECT_OUT)||(ts->charger_mode == 3)) {
-        buf[0] = EVENT_MAP_HOST_CMD;
-        buf[1] = CMD_CHARGER_OFF;
-        ret = CTP_SPI_WRITE(ts->client, buf, 2);
-        if (ret < 0) {
-            NVT_ERR("Write set charger command fail!\n");
-            goto nvt_set_charger_wqu_out;
-        } else {
-            NVT_LOG("set charger off cmd succeeded\n");
-        }
-    } else {
-        NVT_ERR("Invalid charger parameter!\n");
-        ret = -EINVAL;
-    }
-
-nvt_set_charger_wqu_out:
-    //mutex_unlock(&ts->lock);
-    return;
-}
-
+/* All SPI and power-supply reads happen in sleepable context under ts->lock. */
 static void nvt_set_charger_wqu(struct work_struct *work)
 {
-    //+OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
-    mutex_lock(&ts->lock);
-    nvt_set_charger_mode();
-    mutex_unlock(&ts->lock);
-    //-OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
+	struct nvt_ts_data *data = container_of(work, struct nvt_ts_data,
+					       nvt_charger_work);
+	struct power_supply *usb;
+	union power_supply_propval prop;
+	u8 buf[2];
+	int ret, present;
+
+	if (!READ_ONCE(data->charger_ready))
+		return;
+	usb = power_supply_get_by_name("usb");
+	if (!usb)
+		return;
+	ret = power_supply_get_property(usb, POWER_SUPPLY_PROP_PRESENT, &prop);
+	power_supply_put(usb);
+	if (ret)
+		return;
+	present = !!prop.intval;
+	mutex_lock(&data->lock);
+	if (!data->charger_ready || !data->charger_fw_ready || !bTouchIsAwake)
+		goto out;
+#if WAKEUP_GESTURE
+	if (READ_ONCE(data->dev_pm_suspend))
+		goto out;
+#endif
+	if (present == data->charger_mode)
+		goto out;
+	ret = nvt_set_page(data->mmap->EVENT_BUF_ADDR | EVENT_MAP_HOST_CMD);
+	if (!ret) {
+		buf[0] = EVENT_MAP_HOST_CMD;
+		buf[1] = present ? CMD_CHARGER_ON : CMD_CHARGER_OFF;
+		ret = CTP_SPI_WRITE(data->client, buf, sizeof(buf));
+	}
+	/* Restore the normal event page even on a command error. */
+	if (nvt_set_page(data->mmap->EVENT_BUF_ADDR) && !ret)
+		ret = -EIO;
+	if (!ret) {
+		data->charger_mode = present;
+		NVT_LOG("P11 charger noise mode %s\n", present ? "on" : "off");
+	} else {
+		pr_warn_ratelimited("NVT charger noise command failed: %d\n", ret);
+	}
+out:
+	mutex_unlock(&data->lock);
+}
+
+/* Caller owns ts->lock, including firmware update/recovery. */
+void nvt_charger_fw_state(bool ready)
+{
+	ts->charger_mode = -1;
+	ts->charger_fw_ready = ready;
+	if (ready && ts->charger_ready)
+		schedule_work(&ts->nvt_charger_work);
 }
 
 static int nvt_charger_notifier_callback(struct notifier_block *nb,
-unsigned long val, void *v)
+				       unsigned long event, void *v)
 {
-    int ret = 0;
-    struct power_supply *psy = NULL;
-    union power_supply_propval prop;
+	struct nvt_ts_data *data = container_of(nb, struct nvt_ts_data,
+					       notifier_charger);
+	struct power_supply *psy = v;
 
-    //+OAK700,shenwenbin.wt,modify,20220211,charger mode notify sometime error
-    psy = power_supply_get_by_name("battery");
-    if (!psy) {
-        NVT_ERR("Couldn't get battery psy\n");
-        return -EINVAL;
-    }
+	/* power_supply_notifier is atomic: never read properties or do SPI here. */
+	if (event == PSY_EVENT_PROP_CHANGED && psy && psy->desc &&
+	    !strcmp(psy->desc->name, "usb") && READ_ONCE(data->charger_ready))
+		schedule_work(&data->nvt_charger_work);
+	return NOTIFY_DONE;
+}
 
-    if (!strcmp(psy->desc->name, "battery")) {
-        NVT_LOG("NVT_charger_notifier_callback event psy->desc->name is battery\n");
-        if (psy && val == POWER_SUPPLY_PROP_STATUS) {
-            ret = power_supply_get_property(psy,POWER_SUPPLY_PROP_STATUS, &prop);//POWER_SUPPLY_PROP_ONLINE
-            if (ret < 0) {
-                NVT_ERR("Couldn't get POWER_SUPPLY_PROP_ONLINE rc=%d\n", ret);
-                return ret;
-            } else {
-                NVT_LOG("usb prop.intval = %d ;ts->charger_mode = %d;bTouchIsAwake = %d;ts->update_floating =%d\n",prop.intval,ts->charger_mode,bTouchIsAwake,ts->update_floating );
-                if (ts->charger_mode != prop.intval) {
-                    //NVT_LOG("usb prop.intval =%d\n", prop.intval);
-                    ts->charger_mode = prop.intval;
-                    if ( bTouchIsAwake && (ts->nvt_charger_wq != NULL) && (ts->update_floating == 0))
-                        queue_work(ts->nvt_charger_wq,&ts->nvt_charger_work);
-                }
-            }
-        }
-    }
-    //-OAK700,shenwenbin.wt,modify,20220211,charger mode notify sometime error
-    return 0;
+static void nvt_charger_stop(void)
+{
+	bool registered;
+
+	mutex_lock(&ts->lock);
+	registered = ts->charger_ready;
+	WRITE_ONCE(ts->charger_ready, false);
+	mutex_unlock(&ts->lock);
+	if (registered)
+		power_supply_unreg_notifier(&ts->notifier_charger);
+	cancel_work_sync(&ts->nvt_charger_work);
 }
 #endif
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
@@ -1519,18 +1572,10 @@ static int32_t nvt_ts_point_data_checksum(uint8_t *buf, uint8_t length)
    }
    checksum = (~checksum + 1);
 
-   // Compare ckecksum and dump fail data
+   /* Keep validation, but do not flood printk from a noisy IRQ stream. */
    if (checksum != buf[length]) {
-       NVT_ERR("i2c/spi packet checksum not match. (point_data[%d]=0x%02X, checksum=0x%02X)\n",
-               length, buf[length], checksum);
-
-       for (i = 0; i < 10; i++) {
-           NVT_LOG("%02X %02X %02X %02X %02X %02X\n",
-                   buf[1 + i*6], buf[2 + i*6], buf[3 + i*6], buf[4 + i*6], buf[5 + i*6], buf[6 + i*6]);
-       }
-
-       NVT_LOG("%02X %02X %02X %02X %02X\n", buf[61], buf[62], buf[63], buf[64], buf[65]);
-
+       pr_warn_ratelimited("NVT: touch packet checksum mismatch (got=%02x expected=%02x)\n",
+                           buf[length], checksum);
        return -1;
    }
 
@@ -1571,6 +1616,14 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	uint32_t pen_btn1 = 0;
 	uint32_t pen_btn2 = 0;
 	uint32_t pen_battery = 0;
+	const bool wake_timing = READ_ONCE(nvt_wake_timing);
+	ktime_t irq_enter = 0;
+	ktime_t lock_begin = 0;
+	s64 pm_wait_us = 0;
+	s64 lock_wait_us = 0;
+	ktime_t spi_begin = 0, spi_end = 0;
+	bool timing_valid = false;
+	static unsigned int timing_frames;
 //+OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
 #if NVT_TOUCH_WDT_RECOVERY
 	uint8_t wdt_recovery = false;
@@ -1581,6 +1634,9 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 	struct nova_pen_info *ppen_info;
 #endif
 //-OAK1911,shenwenbin.wt,ADD,20211228,add penraw node for customer
+
+	if (wake_timing)
+		irq_enter = ktime_get();
 
 #if WAKEUP_GESTURE
 	if (READ_ONCE(ts->dev_pm_suspend)) {
@@ -1595,14 +1651,28 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		pm_wakeup_event(&ts->input_dev->dev, 5000);
 #endif
 
+	if (wake_timing) {
+		lock_begin = ktime_get();
+		pm_wait_us = ktime_us_delta(lock_begin, irq_enter);
+	}
 	mutex_lock(&ts->lock);
+	if (wake_timing)
+		lock_wait_us = ktime_us_delta(ktime_get(), lock_begin);
 
+#if WAKEUP_GESTURE
+	if (!bTouchIsAwake && !READ_ONCE(nvt_gesture_enabled))
+		goto XFER_ERROR;
+#endif
+	if (wake_timing)
+		spi_begin = ktime_get();
 	if (ts->pen_support)
 		ret = CTP_SPI_READ(ts->client, point_data, POINT_DATA_LEN + PEN_DATA_LEN + 1);
 	else
 		ret = CTP_SPI_READ(ts->client, point_data, POINT_DATA_LEN + 1);
+	if (wake_timing)
+		spi_end = ktime_get();
 	if (ret < 0) {
-		NVT_ERR("CTP_SPI_READ failed.(%d)\n", ret);
+		pr_warn_ratelimited("NVT: touch packet read failed (%d)\n", ret);
 		goto XFER_ERROR;
 	}
 /*
@@ -1717,6 +1787,14 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 #if MT_PROTOCOL_B
 	for (i = 0; i < ts->max_touch_num; i++) {
 		if (press_id[i] != 1) {
+			struct input_mt *mt = ts->input_dev->mt;
+
+			/* Already released and zeroed: same evdev state, no extra calls. */
+			if (mt && i < mt->num_slots &&
+			    !input_mt_is_active(&mt->slots[i]) &&
+			    !input_mt_get_value(&mt->slots[i], ABS_MT_TOUCH_MAJOR) &&
+			    !input_mt_get_value(&mt->slots[i], ABS_MT_PRESSURE))
+				continue;
 			input_mt_slot(ts->input_dev, i);
 			input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0);
 			input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
@@ -1836,6 +1914,9 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 //+OAK1911,shenwenbin.wt,ADD,20211228,add penraw node for customer
 #if NVT_TOUCH_EXT_SYSFS
 		if((pen_status == TS_TOUCH) || (pen_status == TS_RELEASE)){
+			unsigned long flags;
+
+			spin_lock_irqsave(&nvt_pen_buffer_lock, flags);
 			ppen_info  = (struct nova_pen_info *)&pen_buffer[0];
 			ppen_info += pen_buffer_wp;				
 			memset(ppen_info, 0, sizeof(struct nova_pen_info));
@@ -1856,15 +1937,25 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			if(NOVA_MAX_BUFFER == pen_buffer_wp) {
 				pen_buffer_wp = 0;
 			}
+			spin_unlock_irqrestore(&nvt_pen_buffer_lock, flags);
 			//NVT_LOG("state=%d, frame=%d, x=%ld,y=%ld,p=%ld,tx=%d,ty=%d\n", ppen_info->coords.status, ppen_info->frame_no, ppen_info->coords.x, ppen_info->coords.y, ppen_info->coords.p, ppen_info->coords.tilt_x, ppen_info->coords.tilt_y);
 		}
 #endif
 //-OAK1911,shenwenbin.wt,ADD,20211228,add penraw node for customer
 	} /* if (ts->pen_support) */
+	timing_valid = true;
 
 XFER_ERROR:
+	if (wake_timing && timing_valid && !(++timing_frames & 127))
+		pr_info("NVT timing sample: lock_us=%lld spi_us=%lld report_us=%lld total_us=%lld\n",
+			lock_wait_us, ktime_us_delta(spi_end, spi_begin),
+			ktime_us_delta(ktime_get(), spi_end),
+			ktime_us_delta(ktime_get(), irq_enter));
 
 	mutex_unlock(&ts->lock);
+	if (wake_timing && (lock_wait_us >= 10000 || pm_wait_us >= 10000))
+		pr_info_ratelimited("NVT wake timing: IRQ pm_wait_us=%lld lock_wait_us=%lld\n",
+				    pm_wait_us, lock_wait_us);
 //+OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
 #if NVT_TOUCH_WDT_RECOVERY
 #if BOOT_UPDATE_FIRMWARE
@@ -1953,11 +2044,31 @@ out:
 
 //+OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
 static void nvt_restore_cmd_func(struct work_struct *work){
+	const bool wake_timing = READ_ONCE(nvt_wake_timing);
+	ktime_t start = 0, edge_end = 0, palm_end = 0;
+
+	if (wake_timing)
+		start = ktime_get();
 	NVT_LOG("%s++\n", __func__);
 	nvt_edge_reject_set(ts->edge_reject_state);
 	//+OAK4146,shenwenbin.wt,ADD,20220125,add TP game mode
-	nvt_game_mode_set(ts->game_mode_state);
-	nvt_edge_grid_zone_set();
+	if (wake_timing)
+		edge_end = ktime_get();
+	if (!READ_ONCE(nvt_skip_unconfigured_replay) ||
+	    READ_ONCE(ts->game_mode_configured) || READ_ONCE(ts->game_mode_state))
+		nvt_game_mode_set(ts->game_mode_state);
+	if (wake_timing)
+		palm_end = ktime_get();
+	if (!READ_ONCE(nvt_skip_unconfigured_replay) ||
+	    READ_ONCE(ts->edge_grid_configured) ||
+	    READ_ONCE(ts->edge_cmd_param[0]) || READ_ONCE(ts->edge_cmd_param[1]) ||
+	    READ_ONCE(ts->edge_cmd_param[2]) || READ_ONCE(ts->edge_cmd_param[3]))
+		nvt_edge_grid_zone_set();
+	if (wake_timing)
+		pr_info_ratelimited("NVT wake timing: replay edge_us=%lld palm_us=%lld grid_us=%lld\n",
+				    ktime_us_delta(edge_end, start),
+				    ktime_us_delta(palm_end, edge_end),
+				    ktime_us_delta(ktime_get(), palm_end));
 	//-OAK4146,shenwenbin.wt,ADD,20220125,add TP game mode
 	NVT_LOG("%s--\n", __func__);
 }
@@ -2263,24 +2374,15 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode	
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-		NVT_LOG("nvt charger mode init\n");
-		ts->charger_mode = 2;
-		ts->update_floating = 2;
-
-		ts->nvt_charger_wq = create_singlethread_workqueue("nvt_charger_wq");
-		if (!ts->nvt_charger_wq) {
-			NVT_ERR("nvt_charger_wq create workqueue failed\n");
-			ret = -ENOMEM;
-			goto err_create_nvt_charger_wq_failed;
-		}
-
+		ts->charger_mode = -1;
 		INIT_WORK(&ts->nvt_charger_work, nvt_set_charger_wqu);
 		ts->notifier_charger.notifier_call = nvt_charger_notifier_callback;
 		ret = power_supply_reg_notifier(&ts->notifier_charger);
-		if (ret < 0){
-			NVT_ERR("power_supply_reg_notifier failed\n");
-			goto err_power_supply_reg_notifier_failed;
-		}
+		if (ret)
+			NVT_ERR("charger notifier unavailable: %d\n", ret);
+		else
+			WRITE_ONCE(ts->charger_ready, true);
+		ret = 0; /* Optional noise compensation must not fail touch probe. */
 #endif
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
 
@@ -2386,6 +2488,9 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 #endif
 
 	bTouchIsAwake = 1;
+#if NVT_CHARGER_NOTIFIER_CALLBACK
+	/* Boot_Update_Firmware marks the controller ready after successful load. */
+#endif
 	ts->edge_reject_state = 0;	//OAK700,shenwenbin.wt,add,20211204,add charge mode
     ts->game_mode_state = 0;	//OAK4146,shenwenbin.wt,ADD,20220125,add TP game mode
 	INIT_WORK(&ts_restore_cmd_work, nvt_restore_cmd_func);	//OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
@@ -2441,14 +2546,7 @@ err_create_nvt_esd_check_wq_failed:
 #endif
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-power_supply_unreg_notifier(&ts->notifier_charger);
-err_power_supply_reg_notifier_failed:
-if (ts->nvt_charger_wq) {
-    cancel_work_sync(&ts->nvt_charger_work);
-    destroy_workqueue(ts->nvt_charger_wq);
-    ts->nvt_charger_wq = NULL;
-}
-err_create_nvt_charger_wq_failed:
+nvt_charger_stop();
 #endif
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if BOOT_UPDATE_FIRMWARE
@@ -2521,11 +2619,7 @@ static int32_t nvt_ts_remove(struct spi_device *client)
 	NVT_LOG("Removing driver...\n");
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-		if (ts->nvt_charger_wq) {
-			cancel_work_sync(&ts->nvt_charger_work);
-			destroy_workqueue(ts->nvt_charger_wq);
-			ts->nvt_charger_wq = NULL;
-		}
+		nvt_charger_stop();
 #endif	
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
 
@@ -2637,11 +2731,7 @@ static void nvt_ts_shutdown(struct spi_device *client)
 
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-		if (ts->nvt_charger_wq) {
-			cancel_work_sync(&ts->nvt_charger_work);
-			destroy_workqueue(ts->nvt_charger_wq);
-			ts->nvt_charger_wq = NULL;
-		}
+		nvt_charger_stop();
 #endif	
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
 
@@ -2735,10 +2825,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 //+OAK700,shenwenbin.wt,add,20211204,add charge mode
 #if NVT_CHARGER_NOTIFIER_CALLBACK
-	if(ts->update_floating == 1){
-		NVT_LOG("Touch is update floating return\n");
-		return 0;
-	}
+	/* Firmware updates already serialize against suspend via ts->lock. */
 #endif
 //-OAK700,shenwenbin.wt,add,20211204,add charge mode
 
@@ -2756,8 +2843,11 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 #if WAKEUP_GESTURE
 	gesture_enabled = READ_ONCE(nvt_gesture_enabled);
-	if (!gesture_enabled)
-		nvt_irq_enable(false);
+	/* Never wait for the threaded handler while holding its mutex. */
+	if (!gesture_enabled && ts->irq_enabled) {
+		disable_irq_nosync(ts->client->irq);
+		ts->irq_enabled = false;
+	}
 
 	if (gesture_enabled) {
 		/* Keep the controller and IRQ alive for double-tap wake. */
@@ -2782,9 +2872,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 		CTP_SPI_WRITE(ts->client, buf, 2);
 	}
 
-	mutex_unlock(&ts->lock);
-
-	/* release all touches */
+	/* release all touches under the same mutex as IRQ reporting */
 #if MT_PROTOCOL_B
 	for (i = 0; i < ts->max_touch_num; i++) {
 		input_mt_slot(ts->input_dev, i);
@@ -2816,11 +2904,48 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 	ts->game_mode_state = 0;	//OAK4146,shenwenbin.wt,ADD,20220125,add TP game mode
 
+	mutex_unlock(&ts->lock);
+#if WAKEUP_GESTURE
+	if (!gesture_enabled)
+		synchronize_irq(ts->client->irq);
+#endif
+
 	msleep(50);
 
 	NVT_LOG("end\n");
 
 	return 0;
+}
+
+/*
+ * Resume only; never changes RESET_STATE_INIT, firmware CRC or boot delay.
+ * The ordinary REK check takes a sample before its first 10 ms sleep.
+ * Try up to two additional valid samples before using the original fallback
+ * unchanged; no shorter timeout or successful return on a failed transfer.
+ */
+static int32_t nvt_p11_check_rek(void)
+{
+	uint8_t buf[6] = {0};
+	int i;
+
+	if (!READ_ONCE(nvt_fast_rek))
+		goto stock;
+	if (nvt_set_page(ts->mmap->EVENT_BUF_ADDR | EVENT_MAP_RESET_COMPLETE))
+		goto stock;
+	for (i = 0; i < 3; ++i) {
+		if (i)
+			usleep_range(3000, 3300);
+		buf[0] = EVENT_MAP_RESET_COMPLETE;
+		buf[1] = 0;
+		if (CTP_SPI_READ(ts->client, buf, sizeof(buf)))
+			goto stock;
+		if (buf[1] >= RESET_STATE_REK && buf[1] <= RESET_STATE_MAX)
+			return 0;
+	}
+	/* Align the next ordinary sample with the original 10 ms cadence. */
+	usleep_range(4000, 4200);
+stock:
+	return nvt_check_fw_reset_state(RESET_STATE_REK);
 }
 
 /*******************************************************
@@ -2832,6 +2957,11 @@ return:
 *******************************************************/
 static int32_t nvt_ts_resume(struct device *dev)
 {
+	const bool wake_timing = READ_ONCE(nvt_wake_timing);
+	ktime_t begin = 0;
+
+	if (wake_timing)
+		begin = ktime_get();
 	if (bTouchIsAwake) {
 		NVT_LOG("Touch is already resume\n");
 		return 0;
@@ -2848,7 +2978,8 @@ static int32_t nvt_ts_resume(struct device *dev)
 	if (nvt_update_firmware(BOOT_UPDATE_FIRMWARE_NAME)) {
 		NVT_ERR("download firmware failed, ignore check fw state\n");
 	} else {
-		nvt_check_fw_reset_state(RESET_STATE_REK);
+		if (nvt_p11_check_rek())
+			NVT_ERR("REK not confirmed; retaining stock resume path\n");
 	}
 
 #if WAKEUP_GESTURE
@@ -2868,6 +2999,9 @@ static int32_t nvt_ts_resume(struct device *dev)
 	bTouchIsAwake = 1;
 
 	mutex_unlock(&ts->lock);
+	if (wake_timing)
+		pr_info_ratelimited("NVT wake timing: resume_to_irq_ready_us=%lld\n",
+				    ktime_us_delta(ktime_get(), begin));
 //+OAK700,shenwenbin.wt,modify,20211227,modify panel direction black display issues
 #if BOOT_UPDATE_FIRMWARE
 	queue_work(nvt_fwu_wq, &ts_restore_cmd_work);
@@ -3019,8 +3153,10 @@ static int nvt_ts_pm_suspend(struct device *dev)
 	if (!data)
 		return 0;
 
-	WRITE_ONCE(data->dev_pm_suspend, true);
+	mutex_lock(&data->lock);
 	reinit_completion(&data->dev_pm_suspend_completion);
+	WRITE_ONCE(data->dev_pm_suspend, true);
+	mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -3033,6 +3169,10 @@ static int nvt_ts_pm_resume(struct device *dev)
 
 	WRITE_ONCE(data->dev_pm_suspend, false);
 	complete(&data->dev_pm_suspend_completion);
+#if NVT_CHARGER_NOTIFIER_CALLBACK
+	if (READ_ONCE(data->charger_ready))
+		schedule_work(&data->nvt_charger_work);
+#endif
 	return 0;
 }
 

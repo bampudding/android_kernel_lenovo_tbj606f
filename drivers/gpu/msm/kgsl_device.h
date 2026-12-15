@@ -324,6 +324,8 @@ struct kgsl_device {
 	unsigned int cur_l3_pwrlevel;
 };
 
+bool kgsl_p11_touch_active(struct kgsl_device *device);
+
 #define KGSL_MMU_DEVICE(_mmu) \
 	container_of((_mmu), struct kgsl_device, mmu)
 

@@ -4,6 +4,7 @@
  */
 #include <linux/delay.h>
 #include <linux/input.h>
+#include <linux/timekeeping.h>
 #include <linux/io.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
@@ -29,6 +30,13 @@
 #include "adreno-gpulist.h"
 
 static void adreno_input_work(struct work_struct *work);
+/* J606F has a single KGSL 3D device. Preserve exported struct ABI. */
+static u64 p11_touch_until_ns;
+bool kgsl_p11_touch_active(struct kgsl_device *device)
+{
+	return ktime_to_ns(ktime_get_boottime()) < READ_ONCE(p11_touch_until_ns);
+}
+
 static unsigned int counter_delta(struct kgsl_device *device,
 	unsigned int reg, unsigned int *counter);
 
@@ -391,8 +399,23 @@ static void adreno_input_work(struct work_struct *work)
 
 	mutex_lock(&device->mutex);
 
+	/* A fresh interaction can also boost an already-running GPU. */
+	if (device->state == KGSL_STATE_ACTIVE) {
+		if (device->pwrscale.enabled && kgsl_p11_touch_active(device) &&
+		    device->pwrctrl.thermal_cycle != CYCLE_ACTIVE) {
+			device->pwrscale.popp_level = 0;
+			clear_bit(POPP_PUSH, &device->pwrscale.popp_state);
+			kgsl_pwrctrl_pwrlevel_change(device, KGSL_PWRLEVEL_TURBO);
+		}
+		mutex_unlock(&device->mutex);
+		return;
+	}
+	if (device->state != KGSL_STATE_SLUMBER &&
+	    device->state != KGSL_STATE_NAP) {
+		mutex_unlock(&device->mutex);
+		return;
+	}
 	device->flags |= KGSL_FLAG_WAKE_ON_TOUCH;
-
 	/*
 	 * Don't schedule adreno_start in a high priority workqueue, we are
 	 * already in a workqueue which should be sufficient
@@ -420,9 +443,20 @@ static void adreno_input_event(struct input_handle *handle, unsigned int type,
 	struct kgsl_device *device = handle->handler->private;
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 
-	/* Only consider EV_ABS (touch) events */
+	/* Accept real touchscreen coordinates/contact, not wake gesture keys. */
 	if (type != EV_ABS)
 		return;
+	if (test_bit(ABS_MT_POSITION_X, handle->dev->absbit) &&
+	    test_bit(ABS_MT_POSITION_Y, handle->dev->absbit) &&
+	    (code == ABS_MT_POSITION_X || code == ABS_MT_POSITION_Y ||
+	     (code == ABS_MT_TRACKING_ID && value >= 0))) {
+		bool fresh = !kgsl_p11_touch_active(device);
+
+		WRITE_ONCE(p11_touch_until_ns,
+			ktime_to_ns(ktime_get_boottime()) + NSEC_PER_SEC);
+		if (fresh && READ_ONCE(device->state) == KGSL_STATE_ACTIVE)
+			schedule_work(&adreno_dev->input_work);
+	}
 
 	/*
 	 * Don't do anything if anything hasn't been rendered since we've been

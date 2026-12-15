@@ -1871,11 +1871,25 @@ out_ret:
 	return retval;
 }
 
+#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
+extern bool ksu_execveat_hook;
+extern int ksu_handle_execveat_ksud(int *, struct filename **, struct user_arg_ptr *, struct user_arg_ptr *, int *);
+extern int ksu_handle_execveat_sucompat(int *, struct filename **, void *, void *, int *);
+#endif
 static int do_execveat_common(int fd, struct filename *filename,
 			      struct user_arg_ptr argv,
 			      struct user_arg_ptr envp,
 			      int flags)
 {
+#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
+	/* Sleepable callbacks belong in syscall context, not a probe. */
+	if (!IS_ERR_OR_NULL(filename)) {
+		if (unlikely(READ_ONCE(ksu_execveat_hook)) && uid_eq(current_uid(), GLOBAL_ROOT_UID))
+			ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);
+		if (fd == AT_FDCWD && !flags)
+			ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
+	}
+#endif
 	return __do_execve_file(fd, filename, argv, envp, flags, NULL);
 }
 

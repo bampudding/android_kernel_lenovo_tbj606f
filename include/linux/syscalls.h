@@ -618,6 +618,9 @@ asmlinkage long sys_sched_rr_get_interval(pid_t pid,
 /* kernel/signal.c */
 asmlinkage long sys_restart_syscall(void);
 asmlinkage long sys_kill(pid_t pid, int sig);
+asmlinkage long sys_pidfd_open(pid_t pid, unsigned int flags);
+asmlinkage long sys_pidfd_send_signal(int pidfd, int sig,
+				    siginfo_t __user *info, unsigned int flags);
 asmlinkage long sys_tkill(pid_t pid, int sig);
 asmlinkage long sys_tgkill(pid_t tgid, pid_t pid, int sig);
 asmlinkage long sys_sigaltstack(const struct sigaltstack __user *uss,
