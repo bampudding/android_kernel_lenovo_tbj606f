@@ -1,0 +1,18 @@
+--- a/techpack/audio/soc/swr-mstr-ctrl.c
++++ b/techpack/audio/soc/swr-mstr-ctrl.c
+@@ -3234,7 +3234,14 @@
+ 
+ 		if (swrm->clk_stop_mode0_supp) {
+ 			if (swrm->wake_irq > 0) {
+-				enable_irq(swrm->wake_irq);
++				struct irq_data *irq_data =
++					irq_get_irq_data(swrm->wake_irq);
++
++				/* Balance resume and the threaded wake handler. */
++				mutex_lock(&swrm->irq_lock);
++				if (irq_data && irqd_irq_disabled(irq_data))
++					enable_irq(swrm->wake_irq);
++				mutex_unlock(&swrm->irq_lock);
+ 			} else if (swrm->ipc_wakeup) {
+ 				msm_aud_evt_blocking_notifier_call_chain(
+ 					SWR_WAKE_IRQ_REGISTER, (void *)swrm);

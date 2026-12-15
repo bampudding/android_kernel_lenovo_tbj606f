@@ -1,0 +1,1 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.p11.pixelos.launcherfilter" android:versionCode="2"><overlay android:targetPackage="com.google.android.apps.nexuslauncher" android:isStatic="false"/><application android:hasCode="false"/></manifest>

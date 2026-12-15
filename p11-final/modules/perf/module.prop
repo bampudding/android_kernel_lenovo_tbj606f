@@ -1,0 +1,6 @@
+id=p11_pixelos_perf
+name=P11 PixelOS Performance R5.5
+version=5.5-review
+versionCode=55
+author=P11 local
+description=Guarded background ART budgets, legacy schedtune priorities, 64-bit ART, vendor GL A/B opt-in, diagnostics. GPU minimum 600MHz on verified R13/#1519 #1520 #1521 or #1522, once at boot. No partition mounts or thermal changes.

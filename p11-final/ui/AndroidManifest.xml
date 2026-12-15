@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+ package="dev.heart.p11desktopcrop" android:versionCode="7" android:versionName="1.4">
+ <uses-sdk android:minSdkVersion="37" android:targetSdkVersion="37"/>
+ <application android:label="P11 Desktop Crop Fix" android:allowBackup="false" android:hasCode="true">
+  <meta-data android:name="xposedmodule" android:value="true"/>
+  <meta-data android:name="xposeddescription" android:value="Desktop crop and visual lockscreen glyph hiding and status bar balance. SystemUI only."/>
+  <meta-data android:name="xposedminversion" android:value="82"/>
+  <meta-data android:name="xposedscope" android:resource="@array/xposedscope"/>
+ </application>
+</manifest>

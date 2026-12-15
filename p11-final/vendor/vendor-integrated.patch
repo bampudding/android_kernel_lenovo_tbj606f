@@ -1,0 +1,57 @@
+--- a/etc/init/hw/init.p11_perf.rc
++++ b/etc/init/hw/init.p11_perf.rc
+@@ -1,8 +1 @@
+-# P11 Adreno & Vulkan HWUI Performance Optimization
+-on early-init
+-    setprop debug.sf.enable_gl_backpressure 0
+-    setprop debug.sf.latch_unsignaled 1
+-
+-on boot
+-    setprop debug.sf.enable_gl_backpressure 0
+-    setprop debug.sf.latch_unsignaled 1
++# Obsolete forced graphics properties removed in R12; use vendor defaults.
+--- a/etc/init/hw/init.target.rc
++++ b/etc/init/hw/init.target.rc
+@@ -184,11 +184,4 @@
+     write /proc/sys/vm/swappiness 100
+     write /proc/sys/vm/page-cluster 0
+ 
+-# P11 Adreno & Vulkan HWUI Performance Optimization
+-on early-init
+-    setprop debug.sf.enable_gl_backpressure 0
+-    setprop debug.sf.latch_unsignaled 1
+-
+-on boot
+-    setprop debug.sf.enable_gl_backpressure 0
+-    setprop debug.sf.latch_unsignaled 1
++# Obsolete forced graphics properties removed in R12; use vendor defaults.
+--- a/etc/init/hw/init.qcom.rc
++++ b/etc/init/hw/init.qcom.rc
+@@ -728,8 +728,7 @@
+     setprop debug.hwui.renderer skiagl
+     setprop debug.renderengine.backend skiagl
+     setprop persist.sys.sf.disable_blurs 1
+-    setprop debug.sf.latch_unsignaled 0
+-    setprop debug.sf.auto_latch_unsignaled 0
++    setprop debug.sf.auto_latch_unsignaled 1
+     setprop debug.sf.enable_gl_backpressure 1
+     setprop renderthread.skia.reduceopstasksplitting true
+     setprop persist.traced.enable 0
+--- a/build.prop
++++ b/build.prop
+@@ -183,7 +183,6 @@
+ persist.sys.sf.color_mode=9
+ debug.sf.hw=1
+ debug.egl.hw=1
+-debug.sf.latch_unsignaled=0
+ debug.sf.auto_latch_unsignaled=1
+ debug.sf.high_fps_late_app_phase_offset_ns=1000000
+ debug.mdpcomp.logs=0
+@@ -270,4 +269,6 @@
+ ro.lmk.psi_complete_stall_ms=70
+ ro.lmk.psi_partial_stall_ms=40
+ ro.lmk.swap_free_low_percentage=15
+-
++# R12 composition policy: cache eligible layers, 60Hz SF phase 2ms.
++debug.sf.enable_layer_caching=true
++ro.surface_flinger.vsync_sf_event_phase_offset_ns=2000000

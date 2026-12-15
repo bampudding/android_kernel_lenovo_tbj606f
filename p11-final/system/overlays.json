@@ -1,0 +1,51 @@
+[
+  {
+    "package": "org.p11.pixelos.tabletframework",
+    "target": "android",
+    "path": "system/system_ext/overlay/P11PixelOSTabletFramework.apk",
+    "enabled": true,
+    "sha256": "57af41c9696588411502a44d04cd7583ebcba9cf2bb6b09edd72d499beeb0a96"
+  },
+  {
+    "package": "org.p11.pixelos.tabletshade",
+    "target": "com.android.systemui",
+    "path": "system/system_ext/overlay/P11PixelOSTabletShade.apk",
+    "enabled": true,
+    "sha256": "429434a0ea9c7dc459ea0d5e9698fd0bd9b324d6c527a6c899a8e95be4cc9fc2"
+  },
+  {
+    "package": "org.p11.pixelos.rotationdefaults",
+    "target": "com.android.providers.settings",
+    "path": "system/system_ext/overlay/P11PixelOSRotationDefaults.apk",
+    "enabled": true,
+    "sha256": "796b96410c108609abd0a2272d6f60719e95df5416a3f420af4522da10f32e0f"
+  },
+  {
+    "package": "org.p11.pixelos.lockglyph",
+    "target": "com.android.systemui",
+    "path": "system/system_ext/overlay/P11PixelOSLockGlyph.apk",
+    "enabled": true,
+    "sha256": "55954250c3b0c34cb3d12a5cb423ac4a01acd1c949e7037913ee92bcb11869d4"
+  },
+  {
+    "package": "org.p11.pixelos.apporientationcompat",
+    "target": "android",
+    "path": "system/system_ext/overlay/P11PixelOSAppOrientationCompat.apk",
+    "enabled": false,
+    "sha256": "b6d070ab3f6a157adfdeb1805a2c4f6104486e30352521061d91b34cb50d8bc1"
+  },
+  {
+    "package": "org.p11.pixelos.launcherfilter",
+    "target": "com.google.android.apps.nexuslauncher",
+    "path": "system/system_ext/overlay/P11PixelOSLauncherFilter.apk",
+    "enabled": true,
+    "sha256": "f9c712ca18c87a34943122b9cfab4cb8ff5f24414812c8c6ccd20be29239fbd8"
+  },
+  {
+    "package": "org.p11.pixelos.settingstablet",
+    "target": "com.android.settings",
+    "path": "system/system_ext/overlay/P11PixelOSSettingsTablet.apk",
+    "enabled": true,
+    "sha256": "111169891b71a7d71798e82969faae6e1db2ab7f06dc1ab79658e94e5abc15a4"
+  }
+]

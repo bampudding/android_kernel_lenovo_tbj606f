@@ -1,0 +1,15 @@
+--- a/system/system_ext/overlay/config/config.xml
++++ b/system/system_ext/overlay/config/config.xml
+@@ -20,4 +20,12 @@
+     <overlay package="com.android.systemui.gsi.overlay" mutable="false" enabled="true" />
+ 
+     <!-- Mutable overlays -->
++    <!-- P11 tablet R2 -->
++    <overlay package="org.p11.pixelos.tabletframework" mutable="true" enabled="true" />
++    <overlay package="org.p11.pixelos.tabletshade" mutable="true" enabled="true" />
++    <overlay package="org.p11.pixelos.rotationdefaults" mutable="true" enabled="true" />
++    <overlay package="org.p11.pixelos.lockglyph" mutable="true" enabled="true" />
++    <overlay package="org.p11.pixelos.apporientationcompat" mutable="true" enabled="false" />
++    <overlay package="org.p11.pixelos.launcherfilter" mutable="true" enabled="true" />
++    <overlay package="org.p11.pixelos.settingstablet" mutable="true" enabled="true" />
+ </config>

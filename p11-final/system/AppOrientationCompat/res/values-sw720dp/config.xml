@@ -1,0 +1,1 @@
+<resources><bool name="config_letterboxIsPolicyForIgnoringRequestedOrientationEnabled">true</bool><bool name="config_letterboxIsHorizontalReachabilityEnabled">true</bool><bool name="config_letterboxIsVerticalReachabilityEnabled">true</bool></resources>

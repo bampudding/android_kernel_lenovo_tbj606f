@@ -1,0 +1,6 @@
+id=p11_pixelos_compat
+name=P11 PixelOS Compatibility R4
+version=4.0-review
+versionCode=40
+author=P11 local
+description=Guarded Lenovo identity, landscape startup, PCS compatibility and separately staged WLAN/blur flag checks; no system or APEX replacement.

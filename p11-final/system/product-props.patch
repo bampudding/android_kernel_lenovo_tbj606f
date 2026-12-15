@@ -1,0 +1,21 @@
+--- a/system/product/etc/build.prop
++++ b/system/product/etc/build.prop
+@@ -70,7 +70,7 @@
+ # from variable ADDITIONAL_PRODUCT_PROPERTIES
+ ####################################
+ ro.product.page_size=4096
+-ro.build.characteristics=device
++ro.build.characteristics=tablet
+ ro.product.ab_ota_partitions=system
+ ro.product.cpu.pagesize.max=16384
+ ro.product.build.no_bionic_page_size_macro=true
+@@ -131,3 +131,9 @@
+ net.tethering.noprovisioning=true
+ ro.com.android.mobiledata=false
+ # end of file
++
++ro.sf.lcd_density=240
++
++persist.settings.large_screen_opt_for_dp.enabled=true
++
++persist.sys.fflag.override.settings_support_large_screen=true
